@@ -6,3 +6,6 @@ screenshots/tmp/
 public/paintings/*.jpg
 public/paintings/*.png
 public/paintings/*.webp
+
+# TV pairing key (never commit)
+tvctl/tv_creds.json
