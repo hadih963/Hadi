@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Dashboard</title>
+<style>
+:root{--bg:#07090d;--panel:rgba(255,255,255,.06);--line:rgba(255,255,255,.12);
+--txt:#f2f4f8;--muted:#9aa3b2;--accent:#7cc4ff}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--txt);
+font-family:system-ui,"Segoe UI",Roboto,sans-serif;overflow:hidden}
+#stage{position:fixed;inset:0;padding:4vh 4vw;display:flex;flex-direction:column;gap:3vh;
+background:radial-gradient(1200px 700px at 12% 8%,#16233b 0,transparent 60%),
+radial-gradient(900px 600px at 92% 92%,#1d1630 0,transparent 60%),var(--bg)}
+.glass{background:var(--panel);border:1px solid var(--line);border-radius:24px;
+backdrop-filter:blur(16px)}
+/* header */
+.top{display:flex;justify-content:space-between;align-items:flex-start}
+.time{font-size:9vw;font-weight:200;line-height:.9;letter-spacing:-2px;font-variant-numeric:tabular-nums}
+.date{font-size:2.4vw;color:var(--muted);margin-top:1vh}
+.wx{text-align:right}
+.wx .t{font-size:5vw;font-weight:250;line-height:1}
+.wx .d{font-size:2vw;color:var(--muted)}
+/* apps */
+.label{font-size:1.6vw;color:var(--muted);text-transform:uppercase;letter-spacing:2px;margin:0 0 1vh 4px}
+.apps{display:grid;grid-template-columns:repeat(6,1fr);gap:1.6vw}
+.tile{aspect-ratio:1;border-radius:20px;display:flex;flex-direction:column;align-items:center;
+justify-content:center;gap:1vh;cursor:pointer;color:var(--txt);border:1px solid var(--line)}
+.tile .ic{width:46%;height:46%;border-radius:16px;display:flex;align-items:center;justify-content:center;
+font-size:3vw;font-weight:700;color:#04121f}
+.tile .nm{font-size:1.5vw}
+.tile:focus,.tile:hover{outline:none;border-color:var(--accent);
+box-shadow:0 0 0 3px var(--accent);transform:translateY(-2px)}
+/* bottom bar */
+.bar{margin-top:auto;display:flex;gap:1.6vw;align-items:stretch}
+.ctl{flex:1;display:flex;gap:1.2vw}
+.btn{flex:1;background:var(--panel);border:1px solid var(--line);border-radius:18px;color:var(--txt);
+font-size:2.2vw;font-weight:600;padding:1.6vh 0;cursor:pointer}
+.btn:focus,.btn:active{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent)}
+.pow{background:#3a1416;border-color:#e5484d;color:#ff9b9e}
+.scenes{display:flex;gap:1.2vw}
+.scene{background:linear-gradient(135deg,#1d3650,#241a3a);border:1px solid var(--line);
+border-radius:18px;color:var(--txt);font-size:1.9vw;font-weight:600;padding:0 2.2vw;cursor:pointer}
+.scene:focus{outline:none;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent)}
+.toast{position:fixed;left:50%;bottom:2vh;transform:translateX(-50%);background:#0f1724;
+border:1px solid var(--line);padding:1vh 2.4vw;border-radius:999px;opacity:0;transition:.2s;font-size:1.8vw}
+.toast.on{opacity:1}
+.off{position:fixed;inset:0;background:#000;color:var(--muted);display:none;align-items:center;
+justify-content:center;font-size:2vw}
+</style>
+</head>
+<body>
+<div id="stage">
+  <div class="top">
+    <div>
+      <div class="time" id="time">--:--</div>
+      <div class="date" id="date"></div>
+    </div>
+    <div class="wx">
+      <div class="t" id="wx-t">--°</div>
+      <div class="d" id="wx-d">loading…</div>
+    </div>
+  </div>
+
+  <div>
+    <p class="label">Apps</p>
+    <div class="apps" id="apps"></div>
+  </div>
+
+  <div class="bar">
+    <div class="ctl">
+      <button class="btn pow" data-key="Standby">⏻</button>
+      <button class="btn" data-key="VolumeDown">🔉</button>
+      <button class="btn" data-key="Mute">🔇</button>
+      <button class="btn" data-key="VolumeUp">🔊</button>
+      <button class="btn" data-key="Home">⌂</button>
+      <button class="btn" data-key="Back">↩</button>
+    </div>
+    <div class="scenes" id="scenes"></div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<div class="off" id="off">Screen off — tap to wake</div>
+
+<script>
+// Apps: label + colour. On the current Philips TV launching is blocked, so these open the TV
+// Home as a fallback; on an Android/Google TV box they become real app launches.
+const APPS = [
+  ["Netflix","#e50914","N"],["YouTube","#ff0000","▶"],["Spotify","#1db954","♪"],
+  ["Prime","#00a8e1","P"],["Disney+","#113ccf","D"],["IPTV","#f59e0b","TV"],
+];
+const SCENES = [["🎬 Movie","Movie"],["🎮 Gaming","Gaming"],["🌙 Ambient","Ambient"]];
+
+const $ = s => document.querySelector(s);
+function toast(m){const t=$("#toast");t.textContent=m;t.className="toast on";
+  clearTimeout(window._t);window._t=setTimeout(()=>t.className="toast",1300);}
+
+async function key(name){
+  try{const r=await fetch("/api/key",{method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({name})});toast(r.ok?name:"failed");}catch(e){toast("TV offline");}
+}
+async function launch(app){
+  try{const r=await fetch("/api/launch",{method:"POST",headers:{"content-type":"application/json"},
+    body:JSON.stringify({app})});const j=await r.json();
+    toast(j.ok?("Opening "+app):(app+": open from TV home"));}catch(e){toast("TV offline");}
+}
+
+// build apps
+const ag=$("#apps");
+APPS.forEach(([name,col,ic])=>{
+  const d=document.createElement("button");d.className="tile glass";d.tabIndex=0;
+  d.innerHTML=`<div class="ic" style="background:${col}">${ic}</div><div class="nm">${name}</div>`;
+  d.onclick=()=>launch(name);ag.appendChild(d);
+});
+// build scenes (hooks for lights later)
+const sc=$("#scenes");
+SCENES.forEach(([label,id])=>{
+  const b=document.createElement("button");b.className="scene";b.textContent=label;b.tabIndex=0;
+  b.onclick=()=>{toast(label.replace(/^\S+\s/,"")+" scene (lights coming soon)");};
+  sc.appendChild(b);
+});
+// control buttons
+document.querySelectorAll("[data-key]").forEach(b=>b.onclick=()=>key(b.dataset.key));
+
+// clock
+function tick(){const n=new Date();
+  $("#time").textContent=n.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
+  $("#date").textContent=n.toLocaleDateString([],{weekday:"long",day:"numeric",month:"long"});
+  setTimeout(tick,60000-(n.getSeconds()*1000+n.getMilliseconds())+40);}
+tick();
+
+// weather (served by our backend, no key)
+async function weather(){
+  try{const w=await (await fetch("/api/weather")).json();
+    $("#wx-t").textContent=Math.round(w.temp)+"°";
+    $("#wx-d").textContent=w.label+" · "+w.city;}
+  catch(e){$("#wx-d").textContent="weather n/a";}
+  setTimeout(weather,600000);
+}
+weather();
+
+// simple D-pad via arrow keys (for a remote when this is the TV home screen)
+const MAP={ArrowUp:"CursorUp",ArrowDown:"CursorDown",ArrowLeft:"CursorLeft",
+  ArrowRight:"CursorRight",Enter:"Confirm",Backspace:"Back"};
+addEventListener("keydown",e=>{if(MAP[e.key]&&!e.target.closest(".tile,.scene,.btn")){key(MAP[e.key]);}});
+</script>
+</body>
+</html>

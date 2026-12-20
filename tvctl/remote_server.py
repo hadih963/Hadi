@@ -9,13 +9,35 @@ Back, Home, volume, mute, play/pause, power. It reuses the saved pairing in tv_c
 
 Stdlib only — no install needed beyond python3-requests (already used for pairing).
 """
-import json, socket, sys
+import json, socket, sys, time
+from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
+import requests
 
 import philips_tv as tv   # reuse load()/base()/api() and the saved credentials
 
 PORT = 8099
+DASHBOARD = Path(__file__).with_name("dashboard.html")
+
+# Weather (Open-Meteo, free, no key). Default Amsterdam. Cached 10 min.
+WX = {"lat": 52.3676, "lon": 4.9041, "city": "Amsterdam"}
+_wx_cache = {"at": 0, "data": None}
+_WMO = {0: "Clear", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast", 45: "Fog", 48: "Fog",
+        51: "Drizzle", 53: "Drizzle", 55: "Drizzle", 61: "Rain", 63: "Rain", 65: "Heavy rain",
+        71: "Snow", 73: "Snow", 75: "Snow", 80: "Showers", 81: "Showers", 82: "Showers",
+        95: "Thunderstorm", 96: "Thunderstorm", 99: "Thunderstorm"}
+
+def get_weather():
+    if _wx_cache["data"] and time.time() - _wx_cache["at"] < 600:
+        return _wx_cache["data"]
+    r = requests.get("https://api.open-meteo.com/v1/forecast",
+                     params={"latitude": WX["lat"], "longitude": WX["lon"], "current": "temperature_2m,weather_code"},
+                     timeout=8).json()
+    c = r["current"]
+    data = {"temp": c["temperature_2m"], "label": _WMO.get(c["weather_code"], "—"), "city": WX["city"]}
+    _wx_cache.update(at=time.time(), data=data)
+    return data
 
 PAGE = """<!doctype html><html lang=en><head><meta charset=utf-8>
 <meta name=viewport content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
@@ -95,27 +117,46 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _body(self):
+        n = int(self.headers.get("Content-Length", 0))
+        return json.loads(self.rfile.read(n) or b"{}")
+
     def do_GET(self):
         path = urlparse(self.path).path
         if path == "/":
+            return self._send(200, DASHBOARD.read_bytes(), "text/html; charset=utf-8")
+        if path == "/remote":
             return self._send(200, PAGE, "text/html; charset=utf-8")
         if path == "/api/volume":
             try:
                 return self._send(200, json.dumps(tv.api(cfg, "GET", "audio/volume")))
             except Exception as e:
                 return self._send(502, json.dumps({"error": str(e)}))
+        if path == "/api/weather":
+            try:
+                return self._send(200, json.dumps(get_weather()))
+            except Exception as e:
+                return self._send(502, json.dumps({"error": str(e)}))
         self._send(404, json.dumps({"error": "not found"}))
 
     def do_POST(self):
-        if urlparse(self.path).path != "/api/key":
-            return self._send(404, json.dumps({"error": "not found"}))
+        path = urlparse(self.path).path
         try:
-            n = int(self.headers.get("Content-Length", 0))
-            name = json.loads(self.rfile.read(n) or b"{}").get("name", "")
-            if not name.isalnum():
-                return self._send(400, json.dumps({"error": "bad key"}))
-            tv.api(cfg, "POST", "input/key", {"key": name})
-            self._send(200, json.dumps({"ok": True}))
+            if path == "/api/key":
+                name = self._body().get("name", "")
+                if not name.isalnum():
+                    return self._send(400, json.dumps({"error": "bad key"}))
+                tv.api(cfg, "POST", "input/key", {"key": name})
+                return self._send(200, json.dumps({"ok": True}))
+            if path == "/api/launch":
+                # Direct app-launch is blocked on this Philips TV; send the TV Home as a fallback
+                # so it at least reacts. On an Android/Google TV box this endpoint will deep-link.
+                try:
+                    tv.api(cfg, "POST", "input/key", {"key": "Home"})
+                except Exception:
+                    pass
+                return self._send(200, json.dumps({"ok": False, "reason": "launch not supported on this TV"}))
+            self._send(404, json.dumps({"error": "not found"}))
         except Exception as e:
             self._send(502, json.dumps({"error": str(e)}))
 
@@ -134,6 +175,8 @@ if __name__ == "__main__":
     cfg = tv.load()
     if not cfg.get("user"):
         sys.exit("Not paired. Run:  python3 philips_tv.py --host <TV_IP> pair")
-    print(f"TV remote ready. Open on your phone:  http://{lan_ip()}:{PORT}/")
+    ip = lan_ip()
+    print(f"Dashboard:  http://{ip}:{PORT}/        (full-screen home — open on the TV/box or laptop)")
+    print(f"Remote:     http://{ip}:{PORT}/remote  (phone remote)")
     print("Ctrl+C to stop.")
     ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
