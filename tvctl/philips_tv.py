@@ -125,7 +125,13 @@ def api(cfg, method, path, body=None):
     r = requests.request(method, base(cfg["host"]) + path, json=body,
                          auth=auth, verify=False, timeout=TIMEOUT)
     r.raise_for_status()
-    return r.json() if r.text.strip() else {}
+    text = r.text.strip()
+    if not text:                 # many commands (e.g. input/key) return 200 with an empty body
+        return {}
+    try:
+        return r.json()
+    except ValueError:
+        return {"raw": text}     # non-JSON body: hand it back rather than crashing
 
 
 def need_creds(args):
@@ -172,7 +178,13 @@ def main():
     elif args.cmd == "current":
         print(json.dumps(api(cfg, "GET", "activities/current"), indent=2))
     elif args.cmd == "apps":
-        data = api(cfg, "GET", "applications")
+        try:
+            data = api(cfg, "GET", "applications")
+        except requests.HTTPError as e:
+            if e.response is not None and e.response.status_code == 403:
+                sys.exit("This TV blocks the app list (403) — normal on Titan OS. "
+                         "We'll open apps with Home + navigation keys instead.")
+            raise
         for a in data.get("applications", []):
             pkg = a.get("intent", {}).get("component", {}).get("packageName", "?")
             print(f'{a.get("label","?"):30} {pkg}')
