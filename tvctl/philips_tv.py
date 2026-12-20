@@ -35,9 +35,13 @@ try:
 except ImportError:
     sys.exit("Missing 'requests'. Install it:  sudo apt install python3-requests")
 
-# Shared secret baked into every Philips TV remote app. Used only to sign the on-screen PIN.
-SECRET = base64.b64decode(
-    "JCqdN5AcnAHgJYseUn7ER5k3qgtemfUvMRghQpTfTZq7Cvv8EPQPqfz6dDxPQPSu4gKFPWkJGw32zyASgJkHwCjU")
+# Shared secrets used only to sign the on-screen PIN. The first is the Titan OS / modern key
+# (used by the openHAB Titan OS binding and ha-philipsjs); the second is the older Android-TV key.
+# We try the modern one first. Each is base64-decoded to bytes before use as the HMAC key.
+SECRETS = [
+    "ZmVay1EQVFOaZhwQ4Kv81ypLAZNczV9sG4KkseXWn1NEk6cXmPKO/MCa9sryslvLCFMnNe4Z4CPXzToowvhHvA==",
+    "JCqdN5AcnAHgJYseUn7ER5k3qgtemfUvMRghQpTfTZq7Cvv8EPQPqfz6dDxPQPSu4gKFPWkJGw32zyASgJkHwCjU",
+]
 
 CREDS = Path(__file__).with_name("tv_creds.json")   # stores host + device id + key (git-ignored)
 TIMEOUT = 5
@@ -64,16 +68,17 @@ def device_spec(device_id):
             "type": "native", "app_id": "app.id", "id": device_id}
 
 
-def signatures(timestamp, pin):
-    # The TV signs (timestamp + pin) with HMAC-SHA1 and compares. Different firmwares expect the
-    # result encoded slightly differently, so we return every known form and try each.
-    mac = hmac.new(SECRET, (str(timestamp) + str(pin)).encode(), hashlib.sha1)
-    hexd = mac.hexdigest()
-    return [
-        base64.b64encode(hexd.encode()).decode(),   # plain base64 of the hex digest (newer firmware)
-        str(base64.b64encode(hexd.encode())),       # the b'...' wrapped form (older Pylips behaviour)
-        base64.b64encode(mac.digest()).decode(),    # base64 of the raw digest bytes
-    ]
+def candidate_signatures(timestamp, pin):
+    # The TV signs (timestamp + pin) with HMAC-SHA1 and compares. We try each secret and each
+    # known encoding. The Titan OS form (raw-digest base64, modern secret) is first.
+    out = []
+    msg = (str(timestamp) + str(pin)).encode()
+    for secret_b64 in SECRETS:
+        mac = hmac.new(base64.b64decode(secret_b64), msg, hashlib.sha1)
+        hexd = mac.hexdigest()
+        out.append(base64.b64encode(mac.digest()).decode())   # base64 of raw 20-byte digest (Titan OS)
+        out.append(base64.b64encode(hexd.encode()).decode())  # base64 of the hex text (older form)
+    return out
 
 
 def pair(host):
@@ -94,20 +99,25 @@ def pair(host):
     # Step 2: prove we saw the PIN by signing it. Try each known signature encoding against the
     # same pairing session until the TV accepts one.
     last = None
-    for sig in signatures(timestamp, pin):
-        grant = {"auth": {"auth_AppId": "1", "pin": pin, "auth_timestamp": timestamp,
-                          "auth_signature": sig},
+    for sig in candidate_signatures(timestamp, pin):
+        grant = {"auth": {"auth_AppId": "1", "auth_appId": "1", "pin": pin,
+                          "auth_timestamp": timestamp, "auth_signature": sig, "auth_key": auth_key},
                  "device": spec}
         g = requests.post(base(host) + "pair/grant", json=grant,
                           auth=HTTPDigestAuth(device_id, auth_key), verify=False, timeout=TIMEOUT)
         body = g.json() if g.text.strip() else {}
         if g.status_code == 200 and body.get("error_id") == "SUCCESS":
-            save({"host": host, "user": device_id, "pass": auth_key})
+            # The TV may hand back a fresh key to use from now on; prefer it if present.
+            final_key = body.get("auth_key") or auth_key
+            save({"host": host, "user": device_id, "pass": final_key})
             print(f"Paired! Credentials saved to {CREDS}")
             return
         last = f"HTTP {g.status_code} {g.text}"
-    sys.exit(f"Pairing failed with all signature formats. Last response: {last}\n"
-             "If it says INVALID_PIN, re-run and type the NEW pin shown on the TV.")
+        if body.get("error_id") == "CONCURRENT_PAIRING":
+            sys.exit("TV is briefly locked from a previous attempt (CONCURRENT_PAIRING). "
+                     "Wait ~30s, then run pair again with the new PIN.")
+    sys.exit(f"Pairing failed. Last response: {last}\n"
+             "If INVALID_PIN, re-run and type the NEW pin shown this run.")
 
 
 def api(cfg, method, path, body=None):
