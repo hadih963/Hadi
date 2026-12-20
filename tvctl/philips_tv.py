@@ -64,10 +64,16 @@ def device_spec(device_id):
             "type": "native", "app_id": "app.id", "id": device_id}
 
 
-def signature(timestamp, pin):
-    # HMAC-SHA1 over (timestamp + pin), hex-digested, then base64 — matching the Philips app exactly.
-    digest = hmac.new(SECRET, (str(timestamp) + str(pin)).encode(), hashlib.sha1).hexdigest()
-    return str(base64.b64encode(digest.encode()))     # yields the b'...' form the TV expects
+def signatures(timestamp, pin):
+    # The TV signs (timestamp + pin) with HMAC-SHA1 and compares. Different firmwares expect the
+    # result encoded slightly differently, so we return every known form and try each.
+    mac = hmac.new(SECRET, (str(timestamp) + str(pin)).encode(), hashlib.sha1)
+    hexd = mac.hexdigest()
+    return [
+        base64.b64encode(hexd.encode()).decode(),   # plain base64 of the hex digest (newer firmware)
+        str(base64.b64encode(hexd.encode())),       # the b'...' wrapped form (older Pylips behaviour)
+        base64.b64encode(mac.digest()).decode(),    # base64 of the raw digest bytes
+    ]
 
 
 def pair(host):
@@ -85,17 +91,23 @@ def pair(host):
     print("A PIN should now be on your TV screen.")
     pin = input("Enter the PIN: ").strip()
 
-    # Step 2: prove we saw the PIN by signing it, authenticating with the auth_key we just got.
-    grant = {"auth": {"auth_AppId": "1", "pin": pin, "auth_timestamp": timestamp,
-                      "auth_signature": signature(timestamp, pin)},
-             "device": spec}
-    g = requests.post(base(host) + "pair/grant", json=grant,
-                      auth=HTTPDigestAuth(device_id, auth_key), verify=False, timeout=TIMEOUT)
-    if g.status_code != 200 or g.json().get("error_id") != "SUCCESS":
-        sys.exit(f"Pairing failed (wrong PIN?): HTTP {g.status_code} {g.text}")
-
-    save({"host": host, "user": device_id, "pass": auth_key})
-    print(f"Paired. Credentials saved to {CREDS}")
+    # Step 2: prove we saw the PIN by signing it. Try each known signature encoding against the
+    # same pairing session until the TV accepts one.
+    last = None
+    for sig in signatures(timestamp, pin):
+        grant = {"auth": {"auth_AppId": "1", "pin": pin, "auth_timestamp": timestamp,
+                          "auth_signature": sig},
+                 "device": spec}
+        g = requests.post(base(host) + "pair/grant", json=grant,
+                          auth=HTTPDigestAuth(device_id, auth_key), verify=False, timeout=TIMEOUT)
+        body = g.json() if g.text.strip() else {}
+        if g.status_code == 200 and body.get("error_id") == "SUCCESS":
+            save({"host": host, "user": device_id, "pass": auth_key})
+            print(f"Paired! Credentials saved to {CREDS}")
+            return
+        last = f"HTTP {g.status_code} {g.text}"
+    sys.exit(f"Pairing failed with all signature formats. Last response: {last}\n"
+             "If it says INVALID_PIN, re-run and type the NEW pin shown on the TV.")
 
 
 def api(cfg, method, path, body=None):
